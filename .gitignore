@@ -5,3 +5,9 @@ dist/
 build/
 *.log
 .DS_Store
+
+# Simulink auto-generated cache & build folders
+*.slxc
+*.autosave
+slprj/
+sfprj/
