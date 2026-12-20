@@ -77,6 +77,7 @@ const processSensorTelemetry = async (payload) => {
       vibrations: Number(vibrations),
       moisture: Number(moisture),
       dga: Number(dga),
+      digitalTwin,
     }
   );
 
