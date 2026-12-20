@@ -447,7 +447,7 @@ const TransformerDetailsPage = () => {
               <span className="text-xl font-extrabold text-[#005691] font-mono">
                 {latestReading ? `${latestReading.voltage} V` : '--'}
               </span>
-              <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">Nominal: 230V ± 50V</span>
+              <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">Nominal: 415V ± 45V</span>
             </div>
             <div className="p-2.5 rounded-lg bg-sky-50 text-[#005691] border border-sky-100">
               <Zap className="w-5 h-5" />
@@ -461,7 +461,7 @@ const TransformerDetailsPage = () => {
               <span className="text-xl font-extrabold text-[#005691] font-mono">
                 {latestReading ? `${latestReading.current} A` : '--'}
               </span>
-              <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">Nominal: 50A ± 30A</span>
+              <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">Rated: 174A (125 kVA) · Base: 110A</span>
             </div>
             <div className="p-2.5 rounded-lg bg-sky-50 text-[#005691] border border-sky-100">
               <Activity className="w-5 h-5" />
@@ -475,7 +475,7 @@ const TransformerDetailsPage = () => {
               <span className="text-xl font-extrabold text-[#005691] font-mono">
                 {latestReading ? `${latestReading.temperature} °C` : '--'}
               </span>
-              <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">Nominal: 50°C ± 40°C</span>
+              <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">Max Rated: 95°C (IEC ONAN)</span>
             </div>
             <div className="p-2.5 rounded-lg bg-sky-50 text-[#005691] border border-sky-100">
               <Thermometer className="w-5 h-5" />
@@ -517,7 +517,7 @@ const TransformerDetailsPage = () => {
               <span className="text-xl font-extrabold text-[#005691] font-mono">
                 {latestReading ? `${latestReading.oilTemperature !== undefined ? latestReading.oilTemperature : 50} °C` : '--'}
               </span>
-              <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">Max Safe: 65°C</span>
+              <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">Max Rated: 75°C (IEC ONAN)</span>
             </div>
             <div className="p-2.5 rounded-lg bg-sky-50 text-[#005691] border border-sky-100">
               <Flame className="w-5 h-5" />
