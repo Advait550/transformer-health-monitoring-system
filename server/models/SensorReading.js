@@ -44,6 +44,14 @@ const sensorReadingSchema = new mongoose.Schema(
       type: Number,
       default: 20, // Dissolved Gas Analysis in ppm
     },
+    digitalTwin: {
+      kva: { type: Number },
+      ambientTemperature: { type: Number },
+      predictedOilTemperature: { type: Number },
+      thermalResidual: { type: Number },
+      twinHealthScore: { type: Number },
+      twinStatus: { type: String },
+    },
     timestamp: {
       type: Date,
       default: Date.now,

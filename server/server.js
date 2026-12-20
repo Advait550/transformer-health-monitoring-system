@@ -12,6 +12,7 @@ dotenv.config();
 
 const connectDB = require('./config/db');
 const { initSocket } = require('./services/realtime/socketService');
+const { initMqttService } = require('./services/realtime/mqttService');
 const errorHandler = require('./middleware/errorHandler');
 
 // Connect Database
@@ -69,4 +70,5 @@ const PORT = process.env.PORT || 5000;
 
 server.listen(PORT, () => {
   console.log(`[Server] THMS Backend running on port ${PORT} in ${process.env.NODE_ENV || 'development'} mode`);
+  initMqttService();
 });
