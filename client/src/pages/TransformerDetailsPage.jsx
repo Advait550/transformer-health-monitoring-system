@@ -39,11 +39,12 @@ import {
 } from 'lucide-react';
 
 /**
- * Derives 4-Class Fault Diagnosis and 60-min thermal trend forecast
- * from the live ESP32 Digital Twin payload (without modifying existing 9 cards).
+ * Extracts Digital Twin physics telemetry and live Python ML predictions
+ * (with clean fallback if the ML service on port 8000 is temporarily stopped).
  */
-const analyzeDigitalTwin = (latestReading, readings) => {
+const getDiagnostics = (latestReading, readings) => {
   const twin = latestReading?.digitalTwin || readings?.[0]?.digitalTwin || null;
+  const ml = latestReading?.mlPrediction || readings?.[0]?.mlPrediction || null;
   if (!twin) return null;
 
   const kva = Number(twin.kva);
@@ -52,77 +53,63 @@ const analyzeDigitalTwin = (latestReading, readings) => {
   const residual = Number(twin.thermalResidual);
   const twinScore = Number(twin.twinHealthScore);
   const twinStatus = twin.twinStatus || 'NORMAL';
-
-  const measOil = Number(
-    latestReading?.oilTemperature !== undefined
-      ? latestReading.oilTemperature
-      : readings?.[0]?.oilTemperature
-  );
-  const measWdg = Number(
-    latestReading?.temperature !== undefined
-      ? latestReading.temperature
-      : readings?.[0]?.temperature
-  );
-
   const loadingPct = Number.isFinite(kva) ? (kva / 125) * 100 : null;
-  const absRes = Number.isFinite(residual) ? Math.abs(residual) : 0;
-  const wdgOilDelta =
-    Number.isFinite(measWdg) && Number.isFinite(measOil) ? measWdg - measOil : 10;
 
-  // 4-Class Fault Diagnosis (Healthy | Overload | Cooling Degradation | Sensor Drift)
-  let faultClass = 'Healthy';
+  const faultClass =
+    ml?.faultClass ||
+    (twinStatus === 'OVERLOAD'
+      ? 'Overload'
+      : Math.abs(residual) >= 4.5
+      ? 'Cooling Degradation'
+      : 'Healthy');
+
+  const faultConfidence = ml?.faultConfidence ?? null;
+  const probs = ml?.faultProbabilities || null;
+  const forecastOil60m = ml?.forecastOil60m ?? null;
+  const forecastWinding60m = ml?.forecastWinding60m ?? null;
+  const predictedRisk60m =
+    ml?.predictedRisk60m ||
+    (faultClass === 'Healthy' ? 'Low Risk' : 'Thermal Stress Approaching');
+  const timeToLimitMin =
+    ml?.timeToLimitMin !== undefined ? ml.timeToLimitMin : null;
+  const agingRateFactor = ml?.agingRateFactor ?? null;
+  const recommendation =
+    ml?.recommendation ||
+    'Monitoring transformer thermal state against calibrated 2-node Digital Twin.';
+
   let severity = 'healthy';
-  let recommendation =
-    'Transformer matches the calibrated 2-node thermal model. Continue normal monitoring.';
-
-  if (twinStatus === 'OVERLOAD' || (Number.isFinite(kva) && kva >= 125)) {
-    faultClass = 'Overload';
+  if (
+    faultClass === 'Overload' ||
+    faultClass === 'Cooling Degradation' ||
+    predictedRisk60m === 'Breach Imminent'
+  ) {
     severity = 'critical';
-    recommendation =
-      'Load exceeds 125 kVA rating. Shed non-critical feeders to prevent accelerated winding insulation aging.';
-  } else if (twinStatus === 'THERMAL_ANOMALY' || absRes >= 4.5) {
-    // Cooling Degradation elevates both oil & winding hot-spot; Sensor Drift adds a flat OTI bias only
-    if (wdgOilDelta >= 12 || (Number.isFinite(twinScore) && twinScore < 52)) {
-      faultClass = 'Cooling Degradation';
-      severity = 'critical';
-      recommendation =
-        'Abnormal heat retention under normal load. Inspect radiator fins, oil circulation, and cooling fans.';
-    } else {
-      faultClass = 'Sensor Drift';
-      severity = 'warning';
-      recommendation =
-        'Step oil-temperature offset detected without matching load/winding rise. Schedule OTI sensor calibration.';
-    }
-  }
-
-  // 60-Min Oil Temp Forecast (4 simulated 15-min intervals ahead via damped thermal slope)
-  let forecastOil60m = Number.isFinite(measOil) ? measOil : null;
-  if (Number.isFinite(measOil)) {
-    const recentOils = (readings || [])
-      .map((r) => Number(r.oilTemperature))
-      .filter((v) => Number.isFinite(v));
-
-    if (recentOils.length >= 2) {
-      const windowSize = Math.min(4, recentOils.length);
-      const slopePerStep = (recentOils[0] - recentOils[windowSize - 1]) / (windowSize - 1);
-      const projected = measOil + slopePerStep * 2.2;
-      forecastOil60m = Math.min(Math.max(projected, measOil - 12), measOil + 18);
-    }
+  } else if (
+    faultClass === 'Sensor Drift' ||
+    predictedRisk60m === 'Thermal Stress Approaching'
+  ) {
+    severity = 'warning';
   }
 
   return {
+    mlOnline: Boolean(ml),
     kva,
     loadingPct,
     ati,
     predOil,
-    measOil,
     residual,
     twinScore,
     twinStatus,
     faultClass,
-    severity,
-    recommendation,
+    faultConfidence,
+    probs,
     forecastOil60m,
+    forecastWinding60m,
+    predictedRisk60m,
+    timeToLimitMin,
+    agingRateFactor,
+    recommendation,
+    severity,
   };
 };
 
@@ -232,6 +219,7 @@ const TransformerDetailsPage = () => {
                   moisture: data.moisture,
                   dga: data.dga,
                   digitalTwin: data.digitalTwin || prev.latestReading?.digitalTwin || null,
+                  mlPrediction: data.mlPrediction || prev.latestReading?.mlPrediction || null,
                   timestamp: data.timestamp,
                 },
               }
@@ -325,7 +313,7 @@ const TransformerDetailsPage = () => {
     lastReadingAt,
   } = transformer;
 
-  const twinDiag = analyzeDigitalTwin(latestReading, readings);
+  const twinDiag = getDiagnostics(latestReading, readings);
 
   const severityStyles = {
     healthy: {
@@ -435,7 +423,7 @@ const TransformerDetailsPage = () => {
           </div>
         </div>
 
-        {/* Live Sensor Telemetry Grid (9 Compact Parameters - Unified Theme) */}
+        {/* Live Sensor Telemetry Grid (9 Compact Parameters - Simulink V3 Aligned) */}
         <h2 className="text-xs font-extrabold text-slate-500 uppercase tracking-wider font-mono mb-3">
           Live Multi-Sensor Telemetry (9 Real-Time Parameters)
         </h2>
@@ -447,7 +435,7 @@ const TransformerDetailsPage = () => {
               <span className="text-xl font-extrabold text-[#005691] font-mono">
                 {latestReading ? `${latestReading.voltage} V` : '--'}
               </span>
-              <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">Nominal: 415V ± 45V</span>
+              <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">Nominal: 415V ± 45V (3φ L-L)</span>
             </div>
             <div className="p-2.5 rounded-lg bg-sky-50 text-[#005691] border border-sky-100">
               <Zap className="w-5 h-5" />
@@ -468,10 +456,10 @@ const TransformerDetailsPage = () => {
             </div>
           </div>
 
-          {/* 3. Core Temperature */}
+          {/* 3. Winding / Core Temperature */}
           <div className="white-panel p-4 rounded-xl flex items-center justify-between shadow-sm border border-slate-200 hover:border-sky-300 transition-all">
             <div>
-              <span className="text-[11px] font-bold text-slate-500 block mb-0.5">Core Temperature</span>
+              <span className="text-[11px] font-bold text-slate-500 block mb-0.5">Winding / Core Temp</span>
               <span className="text-xl font-extrabold text-[#005691] font-mono">
                 {latestReading ? `${latestReading.temperature} °C` : '--'}
               </span>
@@ -567,12 +555,12 @@ const TransformerDetailsPage = () => {
           </div>
         </div>
 
-        {/* Digital Twin Diagnostics & 4-Class Fault Diagnosis (Additive Section) */}
+        {/* Digital Twin Diagnostics & Live ML Predictive Maintenance */}
         <div className="mb-8">
           <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
             <h2 className="text-xs font-extrabold text-slate-500 uppercase tracking-wider font-mono flex items-center gap-2">
               <Cpu className="w-4 h-4 text-[#0072CE]" />
-              Digital Twin Diagnostics &amp; 4-Class Fault Diagnosis
+              Digital Twin Diagnostics &amp; Live ML Predictive Maintenance
             </h2>
             {twinDiag && (
               <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-bold px-2.5 py-1 rounded-full bg-sky-50 text-[#005691] border border-sky-200">
@@ -584,9 +572,9 @@ const TransformerDetailsPage = () => {
 
           {twinDiag ? (
             <div className="space-y-3">
-              {/* 4-Class Diagnosis Verdict & Maintenance Recommendation Banner */}
+              {/* 1. Live ML 4-Class Fault Verdict & Maintenance Action */}
               <div
-                className={`p-4 rounded-2xl border shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                className={`p-4 rounded-2xl border shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
                   severityStyles[twinDiag.severity].banner
                 }`}
               >
@@ -595,7 +583,7 @@ const TransformerDetailsPage = () => {
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-xs font-bold uppercase tracking-wider opacity-80">
-                        Diagnosed Condition:
+                        {twinDiag.mlOnline ? 'ML Fault Diagnosis:' : 'Physics Diagnosis:'}
                       </span>
                       <span
                         className={`text-xs font-extrabold px-2.5 py-0.5 rounded-full font-mono ${
@@ -603,77 +591,105 @@ const TransformerDetailsPage = () => {
                         }`}
                       >
                         {twinDiag.faultClass}
+                        {twinDiag.faultConfidence !== null ? ` (${twinDiag.faultConfidence}%)` : ''}
+                      </span>
+                      <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-full bg-white/70 border border-current/20">
+                        60-Min Risk: {twinDiag.predictedRisk60m}
                       </span>
                     </div>
-                    <p className="text-xs font-medium mt-1 opacity-90">
-                      {twinDiag.recommendation}
-                    </p>
+                    <p className="text-xs font-medium mt-1 opacity-90">{twinDiag.recommendation}</p>
                   </div>
                 </div>
-                <div className="text-right shrink-0">
-                  <span className="text-[10px] uppercase font-bold opacity-70 block">
-                    Twin Health Index (THI)
-                  </span>
-                  <span className="text-lg font-extrabold font-mono">
-                    {Number.isFinite(twinDiag.twinScore) ? `${twinDiag.twinScore.toFixed(1)} / 100` : '--'}
-                  </span>
+
+                <div className="flex items-center gap-5 shrink-0">
+                  <div className="text-right">
+                    <span className="text-[10px] uppercase font-bold opacity-70 block">Time to Thermal Limit</span>
+                    <span className="text-base font-extrabold font-mono">
+                      {twinDiag.timeToLimitMin === 0
+                        ? 'BREACHED'
+                        : twinDiag.timeToLimitMin !== null
+                        ? `~${twinDiag.timeToLimitMin} min`
+                        : 'Stable'}
+                    </span>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-[10px] uppercase font-bold opacity-70 block">Twin Health (THI)</span>
+                    <span className="text-lg font-extrabold font-mono">
+                      {Number.isFinite(twinDiag.twinScore) ? `${twinDiag.twinScore.toFixed(1)} / 100` : '--'}
+                    </span>
+                  </div>
                 </div>
               </div>
 
-              {/* 5 Physics & Predictive Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                {/* 1. Apparent Load */}
+              {/* 2. Random Forest 4-Class Probability Distribution Bars (Live ML) */}
+              {twinDiag.probs && (
                 <div className="white-panel p-4 rounded-xl shadow-sm border border-slate-200">
-                  <span className="text-[11px] font-bold text-slate-500 block mb-0.5">
-                    Apparent Load
-                  </span>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-bold text-slate-600 uppercase tracking-wider font-mono">
+                      Random Forest 4-Class Fault Probabilities (Live Inference)
+                    </span>
+                    <span className="text-[10px] font-mono text-emerald-700 font-bold">
+                      ML Engine Online · Port 8000
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    {[
+                      { label: 'Healthy', val: twinDiag.probs.Healthy, color: 'bg-emerald-500' },
+                      { label: 'Overload', val: twinDiag.probs.Overload, color: 'bg-red-500' },
+                      { label: 'Cooling Degradation', val: twinDiag.probs.CoolingDegradation, color: 'bg-orange-500' },
+                      { label: 'Sensor Drift', val: twinDiag.probs.SensorDrift, color: 'bg-amber-500' },
+                    ].map((item) => (
+                      <div key={item.label}>
+                        <div className="flex justify-between text-[11px] font-mono mb-1">
+                          <span className="font-bold text-slate-700">{item.label}</span>
+                          <span className="font-extrabold text-slate-900">{item.val}%</span>
+                        </div>
+                        <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${item.color}`}
+                            style={{ width: `${Math.min(100, Math.max(0, item.val))}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* 3. Physics Twin + Predictive Maintenance Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+                <div className="white-panel p-4 rounded-xl shadow-sm border border-slate-200">
+                  <span className="text-[11px] font-bold text-slate-500 block mb-0.5">Apparent Load</span>
                   <span className="text-lg font-extrabold text-[#005691] font-mono">
                     {Number.isFinite(twinDiag.kva) ? `${twinDiag.kva.toFixed(1)} kVA` : '--'}
                   </span>
                   <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">
-                    {Number.isFinite(twinDiag.loadingPct)
-                      ? `${twinDiag.loadingPct.toFixed(1)}% of 125 kVA`
-                      : 'Rated: 125 kVA'}
+                    {Number.isFinite(twinDiag.loadingPct) ? `${twinDiag.loadingPct.toFixed(1)}% of 125 kVA` : 'Rated: 125 kVA'}
                   </span>
                 </div>
 
-                {/* 2. Ambient Temperature */}
                 <div className="white-panel p-4 rounded-xl shadow-sm border border-slate-200">
-                  <span className="text-[11px] font-bold text-slate-500 block mb-0.5">
-                    Ambient Temp (ATI)
-                  </span>
+                  <span className="text-[11px] font-bold text-slate-500 block mb-0.5">Ambient (ATI)</span>
                   <span className="text-lg font-extrabold text-[#005691] font-mono">
                     {Number.isFinite(twinDiag.ati) ? `${twinDiag.ati.toFixed(1)} °C` : '--'}
                   </span>
-                  <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">
-                    Thermal Reference
-                  </span>
+                  <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">Thermal Baseline</span>
                 </div>
 
-                {/* 3. Twin Predicted Oil Temp */}
                 <div className="white-panel p-4 rounded-xl shadow-sm border border-slate-200">
-                  <span className="text-[11px] font-bold text-slate-500 block mb-0.5">
-                    Predicted Oil (Twin)
-                  </span>
+                  <span className="text-[11px] font-bold text-slate-500 block mb-0.5">Predicted Oil (Twin)</span>
                   <span className="text-lg font-extrabold text-[#005691] font-mono">
                     {Number.isFinite(twinDiag.predOil) ? `${twinDiag.predOil.toFixed(2)} °C` : '--'}
                   </span>
-                  <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">
-                    2-Node Physics Model
-                  </span>
+                  <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">2-Node ODE Model</span>
                 </div>
 
-                {/* 4. Thermal Residual */}
                 <div
                   className={`white-panel p-4 rounded-xl shadow-sm border ${
-                    Math.abs(twinDiag.residual) >= 4.5
-                      ? 'border-red-300 bg-red-50/40'
-                      : 'border-slate-200'
+                    Math.abs(twinDiag.residual) >= 4.5 ? 'border-red-300 bg-red-50/40' : 'border-slate-200'
                   }`}
                 >
-                  <span className="text-[11px] font-bold text-slate-500 block mb-0.5">
-                    Thermal Residual (eₜ)
-                  </span>
+                  <span className="text-[11px] font-bold text-slate-500 block mb-0.5">Thermal Residual</span>
                   <span
                     className={`text-lg font-extrabold font-mono ${
                       Math.abs(twinDiag.residual) >= 4.5 ? 'text-red-600' : 'text-emerald-700'
@@ -683,25 +699,32 @@ const TransformerDetailsPage = () => {
                       ? `${twinDiag.residual >= 0 ? '+' : ''}${twinDiag.residual.toFixed(2)} °C`
                       : '--'}
                   </span>
-                  <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">
-                    Anomaly Limit: ±4.5 °C
-                  </span>
+                  <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">Limit: ±4.5 °C</span>
                 </div>
 
-                {/* 5. 60-Min Oil Forecast */}
                 <div className="white-panel p-4 rounded-xl shadow-sm border border-sky-200 bg-sky-50/30">
                   <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1 mb-0.5">
                     <TrendingUp className="w-3.5 h-3.5 text-[#0072CE]" />
-                    60-Min Oil Forecast
+                    60-Min Forecast
                   </span>
                   <span className="text-lg font-extrabold text-[#005691] font-mono">
-                    {Number.isFinite(twinDiag.forecastOil60m)
-                      ? `${twinDiag.forecastOil60m.toFixed(1)} °C`
-                      : '--'}
+                    {twinDiag.forecastOil60m !== null ? `${twinDiag.forecastOil60m.toFixed(1)} °C` : '--'}
                   </span>
-                  <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">
-                    Thermal Trend (t+60m)
+                  <span className="text-[10px] text-slate-500 block mt-0.5 font-mono">
+                    {twinDiag.forecastWinding60m !== null ? `Wdg +60m: ${twinDiag.forecastWinding60m.toFixed(1)}°C` : 'Oil (t+60m)'}
                   </span>
+                </div>
+
+                <div className="white-panel p-4 rounded-xl shadow-sm border border-slate-200">
+                  <span className="text-[11px] font-bold text-slate-500 block mb-0.5">IEC Aging Rate (V)</span>
+                  <span
+                    className={`text-lg font-extrabold font-mono ${
+                      twinDiag.agingRateFactor >= 1.0 ? 'text-red-600' : 'text-[#005691]'
+                    }`}
+                  >
+                    {twinDiag.agingRateFactor !== null ? `${twinDiag.agingRateFactor.toFixed(2)}×` : '--'}
+                  </span>
+                  <span className="text-[10px] text-slate-400 block mt-0.5 font-mono">IEC 60076-7 (98°C = 1×)</span>
                 </div>
               </div>
             </div>
