@@ -22,6 +22,7 @@ const processSensorTelemetry = async (payload) => {
     moisture = 15,
     dga = 20,
     digitalTwin = undefined,
+    mlPrediction = undefined
   } = payload;
 
   if (!transformerId || voltage === undefined || current === undefined || temperature === undefined) {
@@ -55,7 +56,9 @@ const processSensorTelemetry = async (payload) => {
   if (digitalTwin) {
     readingDoc.digitalTwin = digitalTwin;
   }
-
+  if (mlPrediction) {
+  readingDoc.mlPrediction = mlPrediction;
+  }
   const sensorReading = await SensorReading.create(readingDoc);
 
   // 2. Fetch previous health score status to detect status change
@@ -121,6 +124,7 @@ const processSensorTelemetry = async (payload) => {
     status,
     timestamp: sensorReading.timestamp,
     ...(digitalTwin ? { digitalTwin } : {}),
+    ...(mlPrediction ? { mlPrediction } : {}),
   };
 
   socketService.emitSensorUpdate(realTimePayload);
