@@ -5,9 +5,33 @@ const { processSensorTelemetry } = require('../../controllers/sensorController')
 const MQTT_BROKER_URL = process.env.MQTT_BROKER_URL || 'mqtt://broker.hivemq.com:1883';
 const MQTT_TOPIC = process.env.MQTT_TOPIC || 'kit_dt_monitor/+/telemetry';
 const NOMINAL_VOLTAGE = Number(process.env.MQTT_NOMINAL_VOLTAGE) || 415; // Volts (L-L)
+const ML_SERVICE_URL = process.env.ML_SERVICE_URL || 'http://127.0.0.1:8000/predict';
 
 // Cache resolved device tag (e.g., "DT-01") -> MongoDB ObjectId string
 const deviceIdCache = new Map();
+
+async function fetchMlPrediction(deviceId, data) {
+  try {
+    const res = await fetch(ML_SERVICE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId,
+        kva: Number(data.kva),
+        ati: Number(data.ati),
+        oti: Number(data.oti),
+        t_oil_pred: Number(data.t_oil_twin),
+        t_wdg_est: Number(data.t_wdg_est),
+        res: Number(data.res),
+      }),
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!res.ok) return undefined;
+    return await res.json();
+  } catch {
+    return undefined; // Graceful fallback if Python ML server is stopped
+  }
+}
 
 async function resolveTransformerId(deviceTag) {
   if (deviceIdCache.has(deviceTag)) {
@@ -77,6 +101,7 @@ function initMqttService() {
       const kva = Number(data.kva);
       const voltage = NOMINAL_VOLTAGE;
       const current = Number(((kva * 1000) / (Math.sqrt(3) * voltage)).toFixed(2));
+      const mlPrediction = await fetchMlPrediction(data.id || 'DT-01', data);
 
       const result = await processSensorTelemetry({
         transformerId,
@@ -92,10 +117,15 @@ function initMqttService() {
           twinHealthScore: Number(data.thi),
           twinStatus: data.status,
         },
+        mlPrediction,
       });
 
+      const mlTag = mlPrediction
+        ? ` | ML=${mlPrediction.faultClass} (${mlPrediction.faultConfidence}%) | +60m=${mlPrediction.forecastOil60m}°C`
+        : '';
+
       console.log(
-        `[MQTT] Ingested ${data.id} | ${kva.toFixed(1)} kVA | OTI=${data.oti}°C | Twdg=${data.t_wdg_est}°C -> Score=${result.healthScore} (${result.status})`
+        `[MQTT] Ingested ${data.id} | ${kva.toFixed(1)} kVA | OTI=${data.oti}°C | Twdg=${data.t_wdg_est}°C -> Score=${result.healthScore} (${result.status})${mlTag}`
       );
     } catch (err) {
       console.error('[MQTT] Packet processing error:', err.message);
