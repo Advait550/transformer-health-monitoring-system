@@ -3,8 +3,8 @@
 #include <PubSubClient.h>
 
 // --- USER CONFIG (2.4 GHz Wi-Fi only) ---
-const char* WIFI_SSID   = "JioFiber-5G";
-const char* WIFI_PASS   = "Advait1234";
+const char* WIFI_SSID   = "Redmi Note 13 Pro 5G";
+const char* WIFI_PASS   = "12341234";
 const char* MQTT_BROKER = "broker.hivemq.com";
 const int   MQTT_PORT   = 1883;
 const char* MQTT_TOPIC  = "kit_dt_monitor/DT-01/telemetry";
